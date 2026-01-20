@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Map Studio + Batch Control</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/topojson@3"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; display: flex; margin: 0; background: #1a1a1a; color: #eee; height: 100vh; overflow: hidden; }
+        #controls { width: 320px; padding: 20px; background: #252525; border-right: 1px solid #444; z-index: 100; overflow-y: auto; }
+        #map-container { flex-grow: 1; display: flex; justify-content: center; align-items: center; cursor: grab; }
+        .control-group { margin-bottom: 20px; padding-bottom: 15px; border-bottom: 1px solid #333; }
+        label { display: block; font-size: 10px; text-transform: uppercase; color: #888; margin-bottom: 6px; font-weight: bold; }
+        input, select { width: 100%; background: #333; border: 1px solid #444; color: #fff; padding: 8px; border-radius: 4px; box-sizing: border-box; margin-bottom: 5px; }
+        .row { display: flex; gap: 8px; }
+        button { width: 100%; padding: 10px; margin-top: 8px; cursor: pointer; border: none; border-radius: 4px; font-weight: bold; transition: 0.2s; }
+        .btn-blue { background: #3498db; color: white; }
+        .btn-green { background: #2ecc71; color: white; }
+        .btn-orange { background: #e67e22; color: white; }
+        .btn-red { background: #e74c3c; color: white; display: none; }
+        button:hover { opacity: 0.9; }
+        #status-text { font-size: 11px; color: #2ecc71; margin-top: 5px; font-weight: bold; }
+        #search-results { background: #333; max-height: 120px; overflow-y: auto; display: none; border: 1px solid #444; }
+        .search-item { padding: 8px; cursor: pointer; font-size: 12px; border-bottom: 1px solid #444; }
+        .working { border-color: #e67e22 !important; box-shadow: 0 0 5px #e67e22; }
+    </style>
+</head>
+<body>
+
+<div id="controls">
+    <h2>Map Studio</h2>
+    
+    <div class="control-group">
+        <label>Search</label>
+        <input type="text" id="country-search" placeholder="Search country...">
+        <div id="search-results"></div>
+    </div>
+
+    <div class="control-group">
+        <label>Rotation & Zoom</label>
+        <div class="row">
+            <input type="number" id="rotate-lambda" value="0">
+            <input type="number" id="rotate-phi" value="0">
+            <input type="number" id="rotate-gamma" value="0">
+        </div>
+        <input type="range" id="zoom-slider" min="150" max="3000" value="350">
+    </div>
+
+    <div class="control-group">
+        <label>Batch Export</label>
+        <select id="batch-axis">
+            <option value="0">Lambda (Yaw)</option>
+            <option value="1">Phi (Pitch)</option>
+            <option value="2">Gamma (Roll)</option>
+        </select>
+        <label style="color:#555">Step (Degrees)</label>
+        <input type="number" id="batch-step" value="10">
+        <button id="start-btn" class="btn-orange" onclick="runBatchExport()">Start Batch Export</button>
+        <button id="stop-btn" class="btn-red" onclick="stopBatchExport()">STOP EXPORT</button>
+        <div id="status-text"></div>
+    </div>
+
+    <div class="control-group">
+        <label>Appearance</label>
+        <div class="row">
+            <input type="color" id="color-land" value="#ffffff" title="Land">
+            <input type="color" id="color-border" value="#000000" title="Borders">
+            <input type="color" id="color-grid" value="#333333" title="Grid">
+            <input type="color" id="color-sea" value="#1a1a1a" title="Sea">
+        </div>
+        <button class="btn-blue" onclick="exportSVG()">Single SVG</button>
+        <button class="btn-green" onclick="exportPNG()">Single PNG</button>
+    </div>
+</div>
+
+<div id="map-container">
+    <svg id="map"></svg>
+</div>
+<canvas id="canvas" style="display:none;"></canvas>
+
+<script>
+    const width = window.innerWidth - 320;
+    const height = window.innerHeight;
+    const svg = d3.select("#map").attr("width", width).attr("height", height);
+    const projection = d3.geoOrthographic().scale(350).translate([width/2, height/2]);
+    const path = d3.geoPath().projection(projection);
+    const ocean = svg.append("circle").attr("cx", width/2).attr("cy", height/2);
+    const grid = svg.append("path").datum(d3.geoGraticule()).attr("fill", "none");
+    const landGroup = svg.append("g");
+
+    let countryData = [];
+    let isBatchRunning = false;
+
+    d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json").then(data => {
+        countryData = topojson.feature(data, data.objects.countries).features;
+        landGroup.selectAll(".country").data(countryData).enter().append("path").attr("class", "country");
+        update();
+    });
+
+    function update() {
+        const rot = [+d3.select("#rotate-lambda").property("value"), +d3.select("#rotate-phi").property("value"), +d3.select("#rotate-gamma").property("value")];
+        projection.rotate(rot).scale(+d3.select("#zoom-slider").property("value"));
+        svg.selectAll("path").attr("d", path);
+        ocean.attr("r", projection.scale()).attr("fill", d3.select("#color-sea").property("value"));
+        grid.attr("stroke", d3.select("#color-grid").property("value")).attr("stroke-width", 0.5);
+        landGroup.selectAll(".country").attr("fill", d3.select("#color-land").property("value")).attr("stroke", d3.select("#color-border").property("value")).attr("stroke-width", 0.5);
+        d3.select("#map-container").style("background", d3.select("#color-sea").property("value"));
+    }
+
+    async function runBatchExport() {
+        const axisIndex = +document.getElementById('batch-axis').value;
+        const step = +document.getElementById('batch-step').value;
+        const currentRot = [+d3.select("#rotate-lambda").property("value"), +d3.select("#rotate-phi").property("value"), +d3.select("#rotate-gamma").property("value")];
+        
+        if (step <= 0) return alert("Step must be greater than 0");
+
+        isBatchRunning = true;
+        document.getElementById('start-btn').style.display = 'none';
+        document.getElementById('stop-btn').style.display = 'block';
+        const inputs = document.querySelectorAll('.row input[type="number"]');
+        inputs.forEach(i => i.classList.add('working'));
+
+        for (let i = 0; i < 360; i += step) {
+            if (!isBatchRunning) break;
+
+            let tempRot = [...currentRot];
+            tempRot[axisIndex] = i;
+            
+            d3.select("#rotate-lambda").property("value", tempRot[0]);
+            d3.select("#rotate-phi").property("value", tempRot[1]);
+            d3.select("#rotate-gamma").property("value", tempRot[2]);
+            update();
+
+            document.getElementById('status-text').innerText = `Exporting: ${i}° / 360°`;
+
+            await new Promise(resolve => setTimeout(resolve, 150));
+            await exportPNG(`map_axis${axisIndex}_deg${i}.png`);
+        }
+
+        stopBatchExport();
+    }
+
+    function stopBatchExport() {
+        isBatchRunning = false;
+        document.getElementById('start-btn').style.display = 'block';
+        document.getElementById('stop-btn').style.display = 'none';
+        document.getElementById('status-text').innerText = '';
+        document.querySelectorAll('.working').forEach(i => i.classList.remove('working'));
+    }
+
+    function exportPNG(filename = "map.png") {
+        return new Promise((resolve) => {
+            const canvas = document.getElementById("canvas");
+            const ctx = canvas.getContext("2d");
+            canvas.width = width; canvas.height = height;
+            const data = (new XMLSerializer()).serializeToString(document.getElementById("map"));
+            const img = new Image();
+            const svgBlob = new Blob([data], { type: "image/svg+xml;charset=utf-8" });
+            const url = URL.createObjectURL(svgBlob);
+            img.onload = function() {
+                ctx.clearRect(0, 0, width, height);
+                ctx.drawImage(img, 0, 0);
+                const a = document.createElement("a");
+                a.href = canvas.toDataURL("image/png");
+                a.download = filename;
+                a.click();
+                URL.revokeObjectURL(url);
+                resolve();
+            };
+            img.src = url;
+        });
+    }
+
+    function exportSVG() {
+        const svgData = document.getElementById("map").outerHTML;
+        const blob = new Blob([svgData], {type:"image/svg+xml;charset=utf-8"});
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "map_export.svg";
+        a.click();
+    }
+
+    // Search and Drag logic (maintained from previous)
+    const searchInput = document.getElementById('country-search');
+    searchInput.addEventListener('input', (e) => {
+        const val = e.target.value.toLowerCase();
+        const resultsDiv = document.getElementById('search-results');
+        resultsDiv.innerHTML = '';
+        if (val.length < 2) { resultsDiv.style.display = 'none'; return; }
+        const matches = countryData.filter(d => d.properties.name.toLowerCase().includes(val)).slice(0, 5);
+        if (matches.length > 0) {
+            resultsDiv.style.display = 'block';
+            matches.forEach(m => {
+                const item = document.createElement('div');
+                item.className = 'search-item';
+                item.innerText = m.properties.name;
+                item.onclick = () => {
+                    const c = d3.geoCentroid(m);
+                    d3.select("#rotate-lambda").property("value", Math.round(-c[0]));
+                    d3.select("#rotate-phi").property("value", Math.round(-c[1]));
+                    update();
+                    resultsDiv.style.display = 'none';
+                    searchInput.value = m.properties.name;
+                };
+                resultsDiv.appendChild(item);
+            });
+        }
+    });
+
+    svg.call(d3.drag().on("drag", (event) => {
+        if(isBatchRunning) return;
+        const r = projection.rotate();
+        const k = 75 / projection.scale();
+        d3.select("#rotate-lambda").property("value", Math.round(r[0] + event.dx * k));
+        d3.select("#rotate-phi").property("value", Math.round(r[1] - event.dy * k));
+        update();
+    }));
+
+    d3.selectAll("input, select").on("input", update);
+</script>
+</body>
+</html>
